@@ -1,0 +1,19 @@
+# dsh-dream bundle patch:自动做梦(记忆整合)
+# 后台定时 + /dream 命令 + memory_dream 工具;与 dsh-memory 共享 ~/.dsh/memory 目录。
+- insert:
+    - id: dsh-dream
+      name: dsh-dream
+      config:
+        enabled: true
+        minHours: 24
+        minSessions: 5
+        triggerMode: hybrid
+        minVolumeChars: 30000
+        scanIntervalMinutes: 10
+        scopes: auto
+        maxDigestChars: 60000
+        maxMemoryChars: 80000
+        maxTokens: 8192
+        timeoutMs: 180000
+        reasoningEffort: off
+        manualOnly: false
