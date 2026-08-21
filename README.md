@@ -17,12 +17,11 @@ DSH 自动做梦插件：后台定期回顾近期会话与已有记忆，**整�
 - **自动定时**：默认 24 小时 + 积累 5 个会话后，后台静默执行一次记忆整合（五重门控，不阻塞对话）。
 - **手动触发**：`/dream` 命令，或 agent 调用 `memory_dream` 工具，立即整合一次。
 - **整合内容**（对齐 CC-HAHA autoDream 4 阶段，执行用 **fork 子代理**）：
-  - 插件 fork 一个子代理（**继承会话模型配置**，由 DSH 自行装配请求，不做任何
-    reasoningEffort / maxTokens 硬编码——避免与特定 provider 纠缠）
+  - 插件 fork 一个子代理（默认继承会话模型；可选覆盖 provider/model/maxTokens）
   - 子代理按 4 阶段提示词（定向 → 收集近期信号 → 整合 → 修剪索引）输出**动作 JSON**
   - 插件在 host 侧安全落盘：合并重复（`merge`/`update`）、修正过时/删除矛盾（`delete`）、
     从近期会话提炼新记忆（`create`）、重建 `MEMORY.md` 索引（≤200 行 / ≤25KB）
-- **安全**：所有写操作限制在记忆目录内；删除/覆盖前自动存 `.history/` 历史版本；LLM 输出严格 JSON 校验，失败不落盘；`.dream-lock` 防并发。
+- **安全**：所有写操作限制在记忆目录内；动作整批预检通过后才开始写入；删除/覆盖前自动存 `.history/` 历史版本；LLM 输出严格 JSON 校验；`.dream-lock` 防并发。
 
 ## 安装
 
@@ -57,8 +56,8 @@ dsh web
 | `scopes` | auto | auto=近期活跃项目+通用 / all=全部 / current=当前项目+通用 |
 | `maxDigestChars` | 60000 | 近期会话摘要上限（字符） |
 | `maxMemoryChars` | 80000 | 记忆正文参考上限（字符） |
-| `maxTokens` | 8192 | 整合输出上限（默认 8192；过高会触发部分 provider 空响应并自动换档重试；0=不传） |
-| `reasoningEffort` | off | 推理强度（off/low/medium/high/空=不传）；不支持时自动降级重试 |
+| `maxTokens` | 8192 | 子代理整合输出上限；0=不传，由宿主/模型决定 |
+| `agentTimeoutMs` | 900000 | 做梦子代理总超时（毫秒） |
 | `provider` / `model` | '' | 空 = 继承会话模型 |
 | `manualOnly` | false | true=只允许手动/工具触发 |
 | `storageDir` | '' | 空 = 默认 `~/.dsh/memory` |

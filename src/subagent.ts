@@ -1,7 +1,7 @@
 /**
  * 做梦子代理：对齐 CC-HAHA runForkedAgent 的做法——
- * fork 一个子代理，继承会话模型配置(由 DSH 自行装配请求,不做任何
- * reasoningEffort/maxTokens 硬编码)，子代理按 outputSchema 输出整合动作 JSON，
+ * fork 一个子代理，继承会话模型配置(由 DSH 自行装配请求)，
+ * 子代理按 outputSchema 输出整合动作 JSON，
  * 插件在 host 侧安全落盘。
  *
  * 用 ctx.subagents.start('spawn', ...) one-shot 运行并等待结果。
@@ -92,6 +92,7 @@ export async function runDreamSubagent(ctx, cfg, { system, userText, parent }) {
   const model = cfg.model || parent?.options?.model
   if (provider) agentOptions.provider = provider
   if (model) agentOptions.model = model
+  if (Number(cfg.maxTokens) > 0) agentOptions.maxTokens = Number(cfg.maxTokens)
 
   try {
     const prompt = `${system}\n\n${userText}`

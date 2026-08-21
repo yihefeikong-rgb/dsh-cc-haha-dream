@@ -37,9 +37,7 @@ export const Config = z.object({
   provider: z.string().default('').description('做梦 provider(空=继承会话)'),
   model: z.string().default('').description('做梦 model(空=继承会话)'),
   maxTokens: z.natural().default(8192).description('单次整合输出上限(经子代理执行,一般不需要;0=不传)'),
-  timeoutMs: z.natural().min(1000).default(180000).description('整合总超时(ms)'),
   agentTimeoutMs: z.natural().min(30000).default(900000).description('做梦子代理总超时(ms,默认15分钟)'),
-  reasoningEffort: z.string().default('off').description('推理强度(子代理继承会话模型,此项一般用不到)'),
   storageDir: z.string().default(defaultStorageDir()).description('记忆存储目录(默认 ~/.dsh/memory)'),
   manualOnly: z.boolean().default(false).description('true=只允许 /dream 或 memory_dream 手动触发, 不自动做梦'),
 })
@@ -59,9 +57,7 @@ export function apply(ctx, config = {}) {
     provider: config.provider ?? '',
     model: config.model ?? '',
     maxTokens: config.maxTokens ?? 8192,
-    timeoutMs: config.timeoutMs ?? 180000,
     agentTimeoutMs: config.agentTimeoutMs ?? 900000,
-    reasoningEffort: config.reasoningEffort ?? 'off',
     storageDir: config.storageDir ?? defaultStorageDir(),
     manualOnly: config.manualOnly ?? false,
   }

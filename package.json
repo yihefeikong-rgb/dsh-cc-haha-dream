@@ -26,7 +26,10 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ]
     }
   },
   "scripts": {
@@ -35,7 +38,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/schemastery": "*"
+    "@deepseek-ai/dsh-client-runtime": "*",
+    "@deepseek-ai/schemastery": "*",
+    "react": "^18.2.0"
   },
   "devDependencies": {
     "esbuild": "^0.24.2"

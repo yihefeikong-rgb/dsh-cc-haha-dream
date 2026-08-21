@@ -16,6 +16,8 @@ import { GENERAL_SCOPE, isSafeScopeName, topScopeFromId } from './scope.ts'
 export const MEMORY_TYPES = ['user', 'feedback', 'project', 'reference', 'archive']
 export const INDEX_FILE = 'MEMORY.md'
 export const LOCK_FILE = '.dream-lock'
+export const MAX_INDEX_LINES = 200
+export const MAX_INDEX_BYTES = 25 * 1024
 
 export function defaultStorageDir() {
   return join(homedir(), '.dsh', 'memory')
@@ -252,16 +254,29 @@ export class MemoryStore {
     }
     const lines = ['# 记忆索引', '', `> 自动生成,共 ${files.length} 条记忆。`, '']
     const ordered = [...groups.keys()].sort((a, b) => (a === '通用' ? -1 : b === '通用' ? 1 : a.localeCompare(b, 'zh')))
+    let indexed = 0
+    let truncated = false
+    outer:
     for (const dir of ordered) {
       const entries = groups.get(dir)
       if (!entries?.length) continue
-      lines.push(`## ${dir}`, '')
+      let sectionAdded = false
       for (const e of entries) {
         const hook = e.description ? ` — ${e.description}` : ''
-        lines.push(`- [${e.title}](${e.rel})${hook}`)
+        const addition = sectionAdded ? [`- [${e.title}](${e.rel})${hook}`] : [`## ${dir}`, '', `- [${e.title}](${e.rel})${hook}`]
+        const reserve = ['', `> WARNING：索引已截断，仅展示前 ${indexed + 1} 条；记忆源文件仍完整保留。`]
+        const candidate = [...lines, ...addition, ...reserve].join('\n')
+        if (lines.length + addition.length + reserve.length > MAX_INDEX_LINES || Buffer.byteLength(candidate, 'utf8') > MAX_INDEX_BYTES) {
+          truncated = true
+          break outer
+        }
+        lines.push(...addition)
+        sectionAdded = true
+        indexed += 1
       }
-      lines.push('')
+      if (sectionAdded) lines.push('')
     }
+    if (truncated) lines.push(`> WARNING：索引已截断，仅展示前 ${indexed} 条；记忆源文件仍完整保留。`)
     await atomicWrite(join(this.root, INDEX_FILE), lines.join('\n'))
   }
 
@@ -301,12 +316,16 @@ export class MemoryStore {
 
 export function parseTags(raw) {
   if (Array.isArray(raw)) return raw.map(String)
-  if (typeof raw !== 'string') return []
-  const inner = raw.trim()
-  if (inner.startsWith('[') && inner.endsWith(']')) {
-    return inner.slice(1, -1).split(',').map((t) => t.trim().replace(/^"|"$/g, '')).filter(Boolean)
+  if (raw === null || raw === undefined || raw === '') return []
+  const value = String(raw)
+  if (value.startsWith('[') && value.endsWith(']')) {
+    return value
+      .slice(1, -1)
+      .split(',')
+      .map((tag) => tag.trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1'))
+      .filter(Boolean)
   }
-  return inner ? inner.split(/[\s,，]+/).filter(Boolean) : []
+  return [value]
 }
 
 function normalizeScopes(scopes) {

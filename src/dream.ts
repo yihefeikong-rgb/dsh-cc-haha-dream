@@ -2,7 +2,7 @@
  * 做梦核心：一次整合 pass。
  *
  * 流程(对齐 CC-HAHA autoDream，执行部分改用 fork 子代理，避免裸 llm.stream
- * 与 provider 的 reasoningEffort/maxTokens 纠缠):
+ * 与 provider 请求细节纠缠):
  *   1. 解析目标作用域(auto/all/current)
  *   2. 收集: 记忆清单+正文(有界) + 近期会话摘要(有界)
  *   3. fork 子代理(继承会话模型,DSH 自行装配请求)按 4 阶段提示词输出动作 JSON
@@ -63,9 +63,7 @@ export async function resolveDreamScopes(ctx, store, cfg, override, opts = {}) {
       } catch { /* 忽略 */ }
     }
   }
-  const scopes = collectScopesFromCwds(root, activeCwds)
-  if (scopes.length <= 1) return listScopes(root) // 无活跃项目 → 全量
-  return scopes
+  return collectScopesFromCwds(root, activeCwds)
 }
 
 function collectScopesFromCwds(root, cwds) {
@@ -160,20 +158,19 @@ async function collectMemoryDetail(store, scopes, maxChars) {
  */
 export async function applyActions(store, scopes, actions) {
   const scopeSet = new Set(scopes)
+  const prepared = await preflightActions(store, scopeSet, actions)
   let changed = 0
-  for (const action of actions) {
+  for (const action of prepared) {
     switch (action.action) {
       case 'create': {
-        const scope = action.scope && scopeSet.has(action.scope) ? action.scope : GENERAL_SCOPE
-        const existing = await store.get(`${scope}/${slugify(action.title)}`, { scopes: [scope] })
-        if (existing) {
-          await store.update(existing.id, {
+        if (action.existing) {
+          await store.update(action.existing.id, {
             title: action.title,
             content: action.content,
             type: action.type,
             tags: action.tags,
             description: action.description,
-            scopes: [scope],
+            scopes: [action.scope],
           })
         } else {
           await store.write({
@@ -182,66 +179,108 @@ export async function applyActions(store, scopes, actions) {
             type: action.type,
             tags: action.tags,
             description: action.description,
-          }, { scope })
+          }, { scope: action.scope })
         }
         changed += 1
         break
       }
       case 'update': {
-        const scope = topScope(action.id)
-        if (!scopeSet.has(scope)) throw new DreamError('DREAM_SCOPE_VIOLATION', `update 越界作用域: ${action.id}`)
-        const existing = await store.get(action.id, { scopes: [scope] })
-        if (!existing) {
-          // 目标不存在 → 以 id 的文件名作为标题新建(保留作用域)
-          await store.write({
-            title: basenameTitle(action.id),
-            content: action.content,
-            type: action.type ?? 'reference',
-            tags: action.tags,
-            description: action.description,
-          }, { scope, id: action.id.split('/').pop() })
-          changed += 1
-          break
-        }
-        await store.update(existing.id, {
-          title: action.title ?? existing.name,
+        await store.update(action.existing.id, {
+          title: action.title ?? action.existing.name,
           content: action.content,
           type: action.type,
           tags: action.tags,
           description: action.description,
-          scopes: [scope],
+          scopes: [action.scope],
         })
         changed += 1
         break
       }
       case 'delete': {
-        const scope = topScope(action.id)
-        if (!scopeSet.has(scope)) throw new DreamError('DREAM_SCOPE_VIOLATION', `delete 越界作用域: ${action.id}`)
-        const removed = await store.remove(action.id, { scopes: [scope] })
+        const removed = await store.remove(action.existing.id, { scopes: [action.scope] })
         if (removed) changed += 1
         break
       }
       case 'merge': {
-        const fromScope = topScope(action.from)
-        const toScope = topScope(action.to)
-        if (!scopeSet.has(fromScope) || !scopeSet.has(toScope)) {
-          throw new DreamError('DREAM_SCOPE_VIOLATION', `merge 越界作用域: ${action.from} → ${action.to}`)
+        const addition = `\n\n---\n\n${action.fromMemory.content}`
+        const alreadyMerged = action.toMemory.content.endsWith(addition)
+        if (!alreadyMerged) {
+          await store.update(action.toMemory.id, { content: `${action.toMemory.content}${addition}`, scopes: [action.toScope] })
         }
-        const from = await store.get(action.from, { scopes: [fromScope] })
-        const to = await store.get(action.to, { scopes: [toScope] })
-        if (from && to) {
-          const merged = `${to.content}\n\n---\n\n${from.content}`
-          await store.update(to.id, { content: merged, scopes: [toScope] })
-          await store.remove(from.id, { scopes: [fromScope] })
-          changed += 1
-        }
+        await store.remove(action.fromMemory.id, { scopes: [action.fromScope] })
+        changed += 1
         break
       }
-      default:
-        break
     }
   }
   return changed
+}
+
+async function preflightActions(store, scopeSet, actions) {
+  const prepared = []
+  const claimed = new Map()
+  const claim = (id, action) => {
+    const normalized = normalizeActionId(id)
+    const key = normalized.normalize('NFC').toLocaleLowerCase('en-US')
+    if (claimed.has(key)) {
+      throw new DreamError('DREAM_ACTION_CONFLICT', `同一批动作重复修改目标: ${normalized}`)
+    }
+    claimed.set(key, action)
+  }
+  const requireScope = (id, action) => {
+    const scope = topScope(id)
+    if (!scopeSet.has(scope)) throw new DreamError('DREAM_SCOPE_VIOLATION', `${action} 越界作用域: ${id}`)
+    return scope
+  }
+
+  for (const action of actions) {
+    switch (action.action) {
+      case 'create': {
+        const requestedScope = String(action.scope ?? '')
+        const scope = requestedScope || GENERAL_SCOPE
+        if (!scopeSet.has(scope)) throw new DreamError('DREAM_SCOPE_VIOLATION', `create 越界作用域: ${scope}`)
+        const id = `${scope}/${slugify(action.title)}`
+        claim(id, 'create')
+        const existing = await store.get(id, { scopes: [scope] })
+        if (existing && String(existing.name ?? '') !== String(action.title)) {
+          throw new DreamError('DREAM_ACTION_CONFLICT', `标题不同但文件名截断冲突: ${existing.name} vs ${action.title}`)
+        }
+        prepared.push({ ...action, scope, existing })
+        break
+      }
+      case 'update':
+      case 'delete': {
+        const id = normalizeActionId(action.id)
+        const scope = requireScope(id, action.action)
+        claim(id, action.action)
+        const existing = await store.get(id, { scopes: [scope] })
+        if (!existing) throw new DreamError('DREAM_TARGET_NOT_FOUND', `${action.action} 目标不存在: ${id}`)
+        prepared.push({ ...action, id, scope, existing })
+        break
+      }
+      case 'merge': {
+        const from = normalizeActionId(action.from)
+        const to = normalizeActionId(action.to)
+        const fromScope = requireScope(from, 'merge')
+        const toScope = requireScope(to, 'merge')
+        if (from === to) throw new DreamError('DREAM_ACTION_CONFLICT', `merge 源和目标不能相同: ${from}`)
+        claim(from, 'merge')
+        claim(to, 'merge')
+        const [fromMemory, toMemory] = await Promise.all([
+          store.get(from, { scopes: [fromScope] }),
+          store.get(to, { scopes: [toScope] }),
+        ])
+        if (!fromMemory || !toMemory) {
+          throw new DreamError('DREAM_TARGET_NOT_FOUND', `merge 目标不存在: ${!fromMemory ? from : to}`)
+        }
+        prepared.push({ ...action, from, to, fromScope, toScope, fromMemory, toMemory })
+        break
+      }
+      default:
+        throw new DreamError('DREAM_ACTIONS_INVALID', `未知动作: ${action.action}`)
+    }
+  }
+  return prepared
 }
 
 function topScope(id) {
@@ -249,9 +288,8 @@ function topScope(id) {
   return normalized.includes('/') ? normalized.split('/')[0] : ''
 }
 
-function basenameTitle(id) {
-  const parts = String(id ?? '').replace(/\\/g, '/').split('/')
-  return parts[parts.length - 1] || 'untitled'
+function normalizeActionId(id) {
+  return String(id ?? '').replace(/\\/g, '/').replace(/\.md$/i, '')
 }
 
 /**

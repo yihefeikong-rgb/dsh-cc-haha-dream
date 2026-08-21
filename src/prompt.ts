@@ -3,9 +3,6 @@
  * 但输出必须是"动作 JSON"（由插件安全应用到 dsh-memory 兼容存储）。
  */
 
-export const MAX_INDEX_LINES = 200
-export const MAX_INDEX_BYTES = 25 * 1024
-
 export function buildDreamSystemPrompt() {
   return [
     '你是记忆整合器(做梦)。你回顾近期会话与已有记忆，把零散记忆整理成结构化、去重、不矛盾的知识。',
