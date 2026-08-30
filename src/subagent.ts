@@ -1,14 +1,20 @@
 /**
  * 做梦子代理：对齐 CC-HAHA runForkedAgent 的做法——
  * fork 一个子代理，继承会话模型配置(由 DSH 自行装配请求)，
+ * 授予只读工具(read/grep/glob，对应原版 Read/Grep/Glob 无限制 +
+ * 只读 Bash 的收集能力；原版的 Edit/Write 由宿主安全应用)，
  * 子代理按 outputSchema 输出整合动作 JSON，
  * 插件在 host 侧安全落盘。
  *
  * 用 ctx.subagents.start('spawn', ...) one-shot 运行并等待结果。
  * outputSchema 让 provider 强制校验结构化输出，避免模型输出散文。
+ * 工具名不受支持(restrict 校验失败)时自动退回零工具纯推理模式。
  */
 import { DreamError } from './errors.ts'
 import { validateActions } from './prompt.ts'
+
+/** 做梦子代理可用的只读工具名(host 落盘,子代理只收集证据)。 */
+export const DEFAULT_READONLY_TOOLS = ['read', 'grep', 'glob']
 
 /** 子代理输出 JSON Schema(仅用 type/properties/required/items/enum，符合 provider 子集)。 */
 const OUTPUT_SCHEMA = {
@@ -96,24 +102,35 @@ export async function runDreamSubagent(ctx, cfg, { system, userText, parent }) {
 
   try {
     const prompt = `${system}\n\n${userText}`
+    const allowTools = Array.isArray(cfg.agentTools) && cfg.agentTools.length > 0 ? cfg.agentTools : DEFAULT_READONLY_TOOLS
     let run
+    let toolDenied = false
     for (const providerName of ['spawn', 'fork']) {
+      const startWith = (tools) => subagents.start(providerName, {
+        label: 'dsh-dream',
+        prompt: [{ type: 'text', text: prompt }],
+        parent,
+        signal: controller.signal,
+        agentOptions,
+        outputSchema: OUTPUT_SCHEMA,
+        // 子代理只读收集(可对照代码库验证漂移记忆、窄检索转录);
+        // 不暴露写工具——整合动作 JSON 由宿主校验后安全落盘。
+        toolFilter: { allow: tools },
+      })
       try {
-        run = await subagents.start(providerName, {
-          label: 'dsh-dream',
-          prompt: [{ type: 'text', text: prompt }],
-          parent,
-          signal: controller.signal,
-          agentOptions,
-          outputSchema: OUTPUT_SCHEMA,
-          // 子代理只做推理输出，不暴露任何工具（防它乱改文件）
-          toolFilter: { allow: [] },
-        })
+        run = await startWith(allowTools)
         break
       } catch (error) {
+        const message = String(error?.message ?? '')
         if (providerName === 'fork') throw error
-        if (String(error?.message ?? '').includes('no provider') || String(error?.message ?? '').includes('not registered')) {
+        if (message.includes('no provider') || message.includes('not registered')) {
           continue // spawn 不存在时尝试 fork
+        }
+        if (!toolDenied && (message.includes('unknown global tool') || message.includes('restrict'))) {
+          // 只读工具名不被本 DSH 支持 → 退回零工具纯推理
+          toolDenied = true
+          run = await startWith([])
+          break
         }
         throw error
       }

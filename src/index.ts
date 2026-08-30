@@ -38,6 +38,7 @@ export const Config = z.object({
   model: z.string().default('').description('做梦 model(空=继承会话)'),
   maxTokens: z.natural().default(8192).description('单次整合输出上限(经子代理执行,一般不需要;0=不传)'),
   agentTimeoutMs: z.natural().min(30000).default(900000).description('做梦子代理总超时(ms,默认15分钟)'),
+  agentTools: z.array(z.string()).default([]).description('做梦子代理只读工具名(空=read/grep/glob;不支持时自动退回零工具)'),
   storageDir: z.string().default(defaultStorageDir()).description('记忆存储目录(默认 ~/.dsh/memory)'),
   manualOnly: z.boolean().default(false).description('true=只允许 /dream 或 memory_dream 手动触发, 不自动做梦'),
 })
@@ -58,6 +59,7 @@ export function apply(ctx, config = {}) {
     model: config.model ?? '',
     maxTokens: config.maxTokens ?? 8192,
     agentTimeoutMs: config.agentTimeoutMs ?? 900000,
+    agentTools: Array.isArray(config.agentTools) ? config.agentTools : [],
     storageDir: config.storageDir ?? defaultStorageDir(),
     manualOnly: config.manualOnly ?? false,
   }
@@ -124,9 +126,11 @@ async function autoCheck(ctx, store, cfg, state) {
     const q = sessionQuery(ctx)
     if (!q) return // 无 sessionQuery 时自动模式跳过(手动仍可用)
 
+    const currentId = currentSessionId(ctx)
     const recent = await collectRecentSessions(ctx, {
       sinceMs: lastAt,
       maxSessions: 20,
+      excludeSessionId: currentId ?? undefined, // 对齐原版:当前会话 mtime 永远新,必须排除
       // volume 估算需要更大的摘要样本；gates 模式只要计数即可
       maxDigestChars: mode === 'gates' ? 2000 : Math.max(cfg.minVolumeChars ?? 30000, 2000),
     })
@@ -139,11 +143,40 @@ async function autoCheck(ctx, store, cfg, state) {
 
     const reason = timeGatePassed ? `time ${Math.round(hoursSince)}h` : `volume ${volume} chars`
     ctx.logger?.info?.(`[dsh-dream] auto trigger (${reason}): ${recent.sessionIds.length} sessions since ${new Date(lastAt).toISOString()}`)
-    const result = await executeDream(ctx, store, cfg, { force: false, sinceMs: lastAt })
+    const result = await executeDream(ctx, store, cfg, { force: false, sinceMs: lastAt, excludeSessionId: currentId ?? undefined })
     ctx.logger?.info?.(`[dsh-dream] auto dream → ${result.status}${result.summary ? `: ${result.summary}` : ''}`)
+    if (result.status === 'done' && result.changed > 0) notifyActiveAgent(ctx, result)
   } catch (error) {
     ctx.logger?.warn?.(`[dsh-dream] auto check failed: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+/** 当前活跃会话 id(用于做梦会话门排除)。 */
+function currentSessionId(ctx) {
+  try {
+    for (const agent of ctx.agents?.list?.() ?? []) {
+      const id = agent?.session?.id
+      if (id) return id
+    }
+  } catch { /* 忽略 */ }
+  return null
+}
+
+/** 自动做梦完成后通知活跃会话(对齐原版 verb:'Improved' 内联消息)。 */
+function notifyActiveAgent(ctx, result) {
+  try {
+    const agent = ctx.agents?.list?.()?.[0]
+    if (!agent?.inbox?.append) return
+    agent.inbox.append('next-step', {
+      id: `dsh-dream-done-${Date.now()}`,
+      role: 'user',
+      source: { kind: 'plugin', plugin: 'dsh-dream', form: 'notice', summary: '记忆整合完成' },
+      content: [{
+        type: 'text',
+        text: `🧠 后台做梦完成：${result.summary || ''}（作用域 ${(result.scopes ?? []).join('、')}，变更 ${result.changed} 条，回顾 ${result.sessionsReviewed} 个会话）`,
+      }],
+    })
+  } catch { /* 通知失败不影响做梦结果 */ }
 }
 
 export default { name, inject, Config, apply }

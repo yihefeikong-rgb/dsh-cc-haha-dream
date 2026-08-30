@@ -84,15 +84,17 @@ export async function runDream(ctx, store, cfg, opts = {}) {
   const force = opts.force === true
   const root = store.root
   const sinceMs = opts.sinceMs ?? 0
+  const excludeSessionId = opts.excludeSessionId ?? undefined
 
   const scopes = await resolveDreamScopes(ctx, store, cfg, opts.scopes, { sinceMs })
   if (scopes.length === 0) return { status: 'no-scopes', summary: '', scopes: [], changed: 0, sessionsReviewed: 0 }
 
-  // 收集近期会话摘要(一次)
+  // 收集近期会话摘要(一次;排除当前会话,对齐原版会话门)
   const recent = await collectRecentSessions(ctx, {
     sinceMs: force ? 0 : sinceMs,
     maxSessions: 10,
     maxDigestChars: cfg.maxDigestChars ?? 60000,
+    excludeSessionId,
   })
   const sessionsReviewed = recent.available ? recent.count : 0
   const sessionDigest = recent.digest || ''
@@ -166,7 +168,7 @@ export async function applyActions(store, scopes, actions) {
         if (action.existing) {
           await store.update(action.existing.id, {
             title: action.title,
-            content: action.content,
+            content: stripFrontmatter(action.content),
             type: action.type,
             tags: action.tags,
             description: action.description,
@@ -175,7 +177,7 @@ export async function applyActions(store, scopes, actions) {
         } else {
           await store.write({
             title: action.title,
-            content: action.content,
+            content: stripFrontmatter(action.content),
             type: action.type,
             tags: action.tags,
             description: action.description,
@@ -187,7 +189,7 @@ export async function applyActions(store, scopes, actions) {
       case 'update': {
         await store.update(action.existing.id, {
           title: action.title ?? action.existing.name,
-          content: action.content,
+          content: stripFrontmatter(action.content),
           type: action.type,
           tags: action.tags,
           description: action.description,
@@ -286,6 +288,13 @@ async function preflightActions(store, scopeSet, actions) {
 function topScope(id) {
   const normalized = String(id ?? '').replace(/\\/g, '/')
   return normalized.includes('/') ? normalized.split('/')[0] : ''
+}
+
+/** 剥离子代理输出中误带的 frontmatter 块(落盘时由 store 重新序列化)。 */
+function stripFrontmatter(text) {
+  const s = String(text ?? '')
+  const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(s)
+  return m ? s.slice(m[0].length) : s
 }
 
 function normalizeActionId(id) {

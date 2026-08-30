@@ -62,7 +62,13 @@ export async function collectRecentSessions(ctx, opts = {}) {
     return { available: true, digest: '', count: 0, sessionIds: [], cwds: [], error: String(error?.message ?? error) }
   }
 
-  const top = records.filter(isTopLevel).slice(0, maxSessions)
+  const top = records
+    .filter(isTopLevel)
+    .filter((record) => {
+      const id = (record?.header ?? record)?.id
+      return !opts.excludeSessionId || id !== opts.excludeSessionId
+    })
+    .slice(0, maxSessions)
   const sessionIds = []
   const cwds = []
   const chunks = []
