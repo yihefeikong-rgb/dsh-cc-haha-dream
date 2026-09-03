@@ -139,6 +139,20 @@ export async function runDreamSubagent(ctx, cfg, { system, userText, parent }) {
 
     const result = await run.result
     if (result.stopReason !== 'completed') {
+      // 容错(2026-09-04): outputSchema 模式下模型若输出纯文本 JSON(未调用
+      // structured_output 工具), driver 会把 stopReason 强制置为 "error"
+      // (turn 本身已正常完成)。此时 output 若含合法动作 JSON 仍安全落盘;
+      // 解析失败才按原样报错。
+      if (result.structured === void 0) {
+        const fallbackText = blocksToText(result.output)
+        if (fallbackText.trim()) {
+          try {
+            return validateActions(parseJsonText(fallbackText))
+          } catch {
+            // 落到下方按原样报 SUBAGENT_FAILED
+          }
+        }
+      }
       throw new DreamError(
         'SUBAGENT_FAILED',
         `做梦子代理结束(原因: ${result.stopReason})${result.diagnostic ? ` — ${result.diagnostic}` : ''}`,
