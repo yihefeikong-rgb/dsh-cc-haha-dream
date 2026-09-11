@@ -30,7 +30,9 @@ export function registerDreamTool(ctx, store, cfg) {
     },
     output: { schema: { type: 'object' }, render: (_args, value) => renderText('memory_dream', typeof value === 'string' ? value : JSON.stringify(value, null, 2)) },
     async execute(args, exec) {
-      const result = await executeDream(ctx, store, cfg, { force: true, scopes: args?.scopes })
+      // 优先用触发工具调用的会话作为子代理父会话(继承其模型路由)
+      const preferredAgent = exec?.agent ?? exec?.session?.agent
+      const result = await executeDream(ctx, store, cfg, { force: true, scopes: args?.scopes, preferredAgent })
       return result
     },
   }

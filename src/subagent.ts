@@ -75,6 +75,76 @@ function parseJsonText(text) {
 }
 
 /**
+ * 已注册的 LLM provider 名单(用于预检继承的模型路由是否可用)。
+ */
+function registeredProviders(ctx) {
+  try {
+    const list = ctx?.llm?.listProviders?.() ?? []
+    return new Set(list.map((p) => p?.id).filter(Boolean))
+  } catch { /* 忽略 */ }
+  return new Set()
+}
+
+/**
+ * 解析子代理的模型路由(provider/model)。
+ *
+ * 顺序: 1) 插件显式配置(cfg.provider/cfg.model) 2) 父会话实际模型选择
+ *       (model/selection 事件——UI 选择存这里, 比 agent.options 准确:
+ *       agent.options 可能是 agent 创建时的旧默认, 如官方 deepseek-official)
+ *       3) 父 agent 的有效 options 4) 任一其他活跃 agent 的有效路由
+ *       5) 已注册 adapter 的第一个 provider。
+ * 无效路由(如父会话选了已下线的 provider)会直接让子代理 NO_ADAPTER 报错，
+ * 这里预检后回退，保证做梦子代理总能拿到可用的模型。
+ */
+function resolveModelRoute(ctx, cfg, parent, agents) {
+  const registered = registeredProviders(ctx)
+  const valid = (provider) => Boolean(provider && registered.has(provider))
+  if (cfg.provider && valid(cfg.provider)) {
+    return { provider: cfg.provider, model: cfg.model || undefined }
+  }
+  // 父会话的实际模型选择(UI/会话级, 存于 model/selection 事件)
+  try {
+    const events = parent?.session?.snapshotEvents?.() ?? []
+    for (const event of [...events].reverse()) {
+      if (event?.type !== 'model/selection') continue
+      const selected = event.data ?? {}
+      if (selected.provider && valid(selected.provider)) {
+        return { provider: selected.provider, model: selected.model || undefined }
+      }
+      break // 只认最新一次选择
+    }
+  } catch { /* 忽略 */ }
+  if (parent?.options?.provider && valid(parent.options.provider)) {
+    return { provider: parent.options.provider, model: parent.options.model || undefined }
+  }
+  for (const agent of agents ?? []) {
+    if (agent?.options?.provider && valid(agent.options.provider)) {
+      return { provider: agent.options.provider, model: agent.options.model || undefined }
+    }
+  }
+  const first = (() => { try { return ctx?.llm?.listProviders?.()?.[0] } catch { /* 忽略 */ } })()
+  if (first?.id) return { provider: first.id }
+  return {}
+}
+
+/**
+ * 从子代理会话事件中提取 turn 的真实失败原因
+ * (in-process driver 只把 stopReason 扁平为 'error'，细节在 turn/end 事件里)。
+ */
+function extractTurnFailure(run) {
+  try {
+    const events = run?.localAgent?.session?.snapshotEvents?.() ?? []
+    const end = [...events].reverse().find((e) => e?.type === 'turn/end')
+    const reason = end?.data?.reason
+    if (!reason) return ''
+    const error = reason.error ?? reason.failure
+    if (error?.message) return String(error.message)
+    return JSON.stringify(reason).slice(0, 300)
+  } catch { /* 忽略 */ }
+  return ''
+}
+
+/**
  * 派生子代理执行一次整合推理。
  * @param {object} opts { system, userText, parent }
  * @returns {Promise<{actions: object[], summary: string}>} 校验后的动作清单与摘要
@@ -92,12 +162,11 @@ export async function runDreamSubagent(ctx, cfg, { system, userText, parent }) {
   const timeoutMs = Math.max(Number(cfg.agentTimeoutMs) > 0 ? Number(cfg.agentTimeoutMs) : 900000, 30000)
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
-  // 继承会话模型；未配置时用父 agent 的 provider/model（与 CC 继承 toolUseContext 同理）
+  // 继承会话模型；预检有效性，无效路由(如父会话选了已下线 provider)自动回退
   const agentOptions = {}
-  const provider = cfg.provider || parent?.options?.provider
-  const model = cfg.model || parent?.options?.model
-  if (provider) agentOptions.provider = provider
-  if (model) agentOptions.model = model
+  const route = resolveModelRoute(ctx, cfg, parent, (() => { try { return ctx?.agents?.list?.() ?? [] } catch { /* 忽略 */ } return [] })())
+  if (route.provider) agentOptions.provider = route.provider
+  if (route.model) agentOptions.model = route.model
   if (Number(cfg.maxTokens) > 0) agentOptions.maxTokens = Number(cfg.maxTokens)
 
   try {
@@ -153,9 +222,12 @@ export async function runDreamSubagent(ctx, cfg, { system, userText, parent }) {
           }
         }
       }
+      // 2026-09-12: in-process driver 只把 turn 失败扁平为 stopReason='error'，
+      // 真实原因(如 NO_ADAPTER)在子代理会话的 turn/end 事件里——提取后透传。
+      const turnFailure = extractTurnFailure(run)
       throw new DreamError(
         'SUBAGENT_FAILED',
-        `做梦子代理结束(原因: ${result.stopReason})${result.diagnostic ? ` — ${result.diagnostic}` : ''}`,
+        `做梦子代理结束(原因: ${result.stopReason})${result.diagnostic ? ` — ${result.diagnostic}` : ''}${turnFailure ? ` — ${turnFailure}` : ''}`,
       )
     }
 

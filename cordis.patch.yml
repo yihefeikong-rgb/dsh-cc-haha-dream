@@ -1,5 +1,6 @@
 # dsh-dream bundle patch:自动做梦(记忆整合)
 # 后台定时 + /dream 命令 + memory_dream 工具;与 dsh-memory 共享 ~/.dsh/memory 目录。
+# 模型路由(2026-09-12): 显式固定走火山 huoshang,不继承官方 deepseek-official(用户偏好)。
 - insert:
     - id: dsh-dream
       name: dsh-dream
@@ -15,3 +16,5 @@
         maxMemoryChars: 80000
         maxTokens: 8192
         manualOnly: false
+        provider: huoshang
+        model: deepseek-v4-flash-ga-260731

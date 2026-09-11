@@ -118,17 +118,27 @@ export async function runDream(ctx, store, cfg, opts = {}) {
   })
 
   // fork 子代理(继承会话模型)做整合推理 → 结构化动作(经 outputSchema 校验)
-  const parent = findParentAgent(ctx)
+  const parent = findParentAgent(ctx, opts.preferredAgent)
   const { actions, summary } = await runDreamSubagent(ctx, cfg, { system, userText: user, parent })
   const changed = await applyActions(store, scopes, actions)
 
   return { status: 'done', summary, scopes, changed, sessionsReviewed, actions }
 }
 
-/** 找一个活跃会话 agent 作为子代理的父(继承其模型配置)。 */
-function findParentAgent(ctx) {
+/**
+ * 找一个活跃会话 agent 作为子代理的父(继承其模型配置)。
+ * 优先用触发上下文(preferred，如 /dream 命令或 memory_dream 工具的会话)；
+ * 否则从 agents 列表选第一个 provider 已注册(adapter 存在)的健康 agent，
+ * 避免继承到选了无效 provider(如已下线模型)的会话导致 NO_ADAPTER。
+ */
+function findParentAgent(ctx, preferred) {
   try {
     const agents = ctx.agents?.list?.() ?? []
+    if (preferred && agents.includes(preferred)) return preferred
+    const registered = new Set(((() => { try { return ctx?.llm?.listProviders?.() ?? [] } catch { /* 忽略 */ } return [] })()).map((p) => p?.id).filter(Boolean))
+    for (const agent of agents) {
+      if (agent?.options?.provider && registered.has(agent.options.provider)) return agent
+    }
     if (agents.length) return agents[0]
   } catch { /* 忽略 */ }
   return null

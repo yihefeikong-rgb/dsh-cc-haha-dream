@@ -16,7 +16,7 @@ export function registerDreamCommand(ctx, store, cfg) {
       const scopes = raw === 'all' || raw === 'current' ? raw : undefined
       void (async () => {
         try {
-          const result = await executeDream(ctx, store, cfg, { force: true, scopes })
+          const result = await executeDream(ctx, store, cfg, { force: true, scopes, preferredAgent: invocation.agent })
           const statusText = {
             locked: '⚠️ 已有做梦在进行中，本次跳过',
             'no-scopes': '没有可整合的作用域',
