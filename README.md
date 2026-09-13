@@ -15,13 +15,17 @@ DSH 自动做梦插件：后台定期回顾近期会话与已有记忆，**整�
 ## 功能
 
 - **自动定时**：默认 24 小时 + 积累 5 个会话后，后台静默执行一次记忆整合（五重门控，不阻塞对话）。
-- **手动触发**：`/dream` 命令，或 agent 调用 `memory_dream` 工具，立即整合一次。
+  从未做过梦（没有 `.dream-lock`）时**不会冷启动即触发**：启动后的首次检查只把锁盖成"当前时刻"，
+  从此刻开始计 `minHours`，之后的判断仍走原有门控。
+- **手动触发**：`/dream` 命令，或 agent 调用 `memory_dream` 工具，立即整合一次（任何时候都可手动触发，不受上面的冷启动守卫影响）。
 - **整合内容**（对齐 CC-HAHA autoDream 4 阶段，执行用 **fork 子代理**）：
-  - 插件 fork 一个子代理（默认继承会话模型；可选覆盖 provider/model/maxTokens）
+  - 插件 fork 一个子代理（模型路由见下；可用 `provider`/`model`/`maxTokens` 覆盖）
   - 子代理按 4 阶段提示词（定向 → 收集近期信号 → 整合 → 修剪索引）输出**动作 JSON**
   - 插件在 host 侧安全落盘：合并重复（`merge`/`update`）、修正过时/删除矛盾（`delete`）、
-    从近期会话提炼新记忆（`create`）、重建 `MEMORY.md` 索引（≤200 行 / ≤25KB）
-- **安全**：所有写操作限制在记忆目录内；动作整批预检通过后才开始写入；删除/覆盖前自动存 `.history/` 历史版本；LLM 输出严格 JSON 校验；`.dream-lock` 防并发。
+    从近期会话提炼新记忆（`create`）、重建 `MEMORY.md` 索引（按 `## <项目>` → `### <类型>` 分节，
+    与 dsh-memory 的输出逐字节一致）
+- **安全**：所有写操作限制在记忆目录内；动作整批预检通过后才开始写入；删除/覆盖前自动存 `.history/` 历史版本，
+  索引在原子覆盖前也会快照到 `.history/_index/`（保留最近 20 份）；LLM 输出严格 JSON 校验；`.dream-lock` 防并发。
 
 ## 安装
 
@@ -58,9 +62,10 @@ dsh web
 | `maxMemoryChars` | 80000 | 记忆正文参考上限（字符） |
 | `maxTokens` | 8192 | 子代理整合输出上限；0=不传，由宿主/模型决定 |
 | `agentTimeoutMs` | 900000 | 做梦子代理总超时（毫秒） |
-| `provider` / `model` | '' | 空 = 继承会话模型 |
+| `agentTools` | `[]`（= `read`/`grep`/`glob`） | 做梦子代理可用的只读工具；宿主不支持时自动退回零工具 |
+| `provider` / `model` | `huoshang` / `deepseek-v4-flash-ga-260731` | 由 `cordis.patch.yml` 固定走火山（用户偏好，勿继承官方 `deepseek-official`）；在设置面板清空则回退为"继承会话模型" |
 | `manualOnly` | false | true=只允许手动/工具触发 |
-| `storageDir` | '' | 空 = 默认 `~/.dsh/memory` |
+| `storageDir` | `~/.dsh/memory` | 记忆存储目录（与 dsh-memory 共享） |
 
 > 设置卡片属于插件浏览器端（client bundle）。**新增或更新设置卡片后需重启 DSH**，
 > 让宿主重新扫描插件的 `dsh.client` 声明（`pkgMeta` 缓存只在进程启动时刷新）。
@@ -75,7 +80,9 @@ dsh web
 ## 与 CC-HAHA 的关系
 
 参考 CC-HAHA `src/services/autoDream/` 的门控链与整合流程（`autoDream.ts` / `consolidationPrompt.ts` /
-`consolidationLock.ts`），使用 DSH 原生能力（`ctx.sessionQuery` 读会话、`ctx.llm` 整合、`ctx.commands` / `ctx.tools` 入口）独立实现。
+`consolidationLock.ts`），使用 DSH 原生能力（`ctx.sessionQuery` 读会话、`ctx.subagents` 派生子代理
+（`spawn` → 不可用时回退 `fork`）做整合推理、`ctx.commands` / `ctx.tools` 入口）独立实现；
+`ctx.llm` 仅用于枚举已注册 provider 以校验模型路由。
 
 ## License
 

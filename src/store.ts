@@ -2,9 +2,10 @@
  * dsh-dream 存储层：与 dsh-memory 完全兼容的记忆文件读写。
  * 文件格式、目录结构、索引格式与 dsh-memory 一致，两者可安全共存：
  *   ~/.dsh/memory/
- *   ├── MEMORY.md          索引(自动生成,≤200行/25KB 目标)
+ *   ├── MEMORY.md          索引(自动生成,按 项目 → 类型 分节)
  *   ├── .projects.json     项目作用域注册表(共享)
  *   ├── .dream-lock        做梦锁(mtime=上次整合时间)
+ *   ├── .history/_index/   索引历史快照(最近 20 份,写索引前备份)
  *   ├── 通用/<title>.md
  *   └── <项目>/<title>.md   (frontmatter + Markdown)
  */
@@ -16,8 +17,22 @@ import { GENERAL_SCOPE, isSafeScopeName, topScopeFromId } from './scope.ts'
 export const MEMORY_TYPES = ['user', 'feedback', 'project', 'reference', 'archive']
 export const INDEX_FILE = 'MEMORY.md'
 export const LOCK_FILE = '.dream-lock'
-export const MAX_INDEX_LINES = 200
-export const MAX_INDEX_BYTES = 25 * 1024
+
+/**
+ * 索引渲染顺序(类型 → 小节标题)。必须与 dsh-memory 的 TYPE_ORDER 逐字一致：
+ * 两个插件写同一份 ~/.dsh/memory/MEMORY.md，格式漂移会让对方的重建结果被覆盖。
+ */
+export const TYPE_ORDER = [
+  ['user', '用户画像'],
+  ['feedback', '反馈'],
+  ['project', '项目状态'],
+  ['reference', '工具参考'],
+  ['archive', '归档'],
+]
+
+/** 索引快照目录(位于 .history 下，scan 会跳过 .history 整个子树)。 */
+const INDEX_BACKUP_DIR = '_index'
+const INDEX_BACKUP_KEEP = 20
 
 export function defaultStorageDir() {
   return join(homedir(), '.dsh', 'memory')
@@ -70,9 +85,11 @@ export function slugify(title) {
 }
 
 export class MemoryStore {
-  constructor(root) {
+  constructor(root, options = {}) {
     this.root = resolve(root)
     this.writeQueue = Promise.resolve()
+    // 备份等 best-effort 路径的告警出口(插件注入 ctx.logger.warn)；未传则静默。
+    this.onWarn = typeof options.onWarn === 'function' ? options.onWarn : null
   }
 
   pathOf(id) {
@@ -228,7 +245,15 @@ export class MemoryStore {
     }
   }
 
-  /** 重建 MEMORY.md 索引(按顶层项目文件夹分节)。与 dsh-memory 同格式。 */
+  /**
+   * 重建 MEMORY.md 索引(按顶层项目文件夹分节,节内再按类型分组)。
+   *
+   * 输出必须与 dsh-memory 的 refreshIndexUnlocked 逐字节一致：两个插件写同一个
+   * MEMORY.md，任何格式差异都会在每次写入时把对方的分组结构抹平(2026-09-14 修复：
+   * 此前只写 `## <项目>` 不写 `### <类型>`，每次做梦都会清掉 dsh-memory 的类型小节)。
+   * 因此这里不做写入侧截断(dsh-memory 也不截断；25KB/200 行上限只存在于
+   * dsh-memory 的注入路径 recall.ts DEFAULT_INDEX_BYTES，用于读进上下文时裁剪)。
+   */
   async refreshIndex() {
     return this.withWriteLock(() => this.refreshIndexUnlocked())
   }
@@ -254,30 +279,62 @@ export class MemoryStore {
     }
     const lines = ['# 记忆索引', '', `> 自动生成,共 ${files.length} 条记忆。`, '']
     const ordered = [...groups.keys()].sort((a, b) => (a === '通用' ? -1 : b === '通用' ? 1 : a.localeCompare(b, 'zh')))
-    let indexed = 0
-    let truncated = false
-    outer:
     for (const dir of ordered) {
       const entries = groups.get(dir)
       if (!entries?.length) continue
-      let sectionAdded = false
-      for (const e of entries) {
-        const hook = e.description ? ` — ${e.description}` : ''
-        const addition = sectionAdded ? [`- [${e.title}](${e.rel})${hook}`] : [`## ${dir}`, '', `- [${e.title}](${e.rel})${hook}`]
-        const reserve = ['', `> WARNING：索引已截断，仅展示前 ${indexed + 1} 条；记忆源文件仍完整保留。`]
-        const candidate = [...lines, ...addition, ...reserve].join('\n')
-        if (lines.length + addition.length + reserve.length > MAX_INDEX_LINES || Buffer.byteLength(candidate, 'utf8') > MAX_INDEX_BYTES) {
-          truncated = true
-          break outer
+      lines.push(`## ${dir}`, '')
+      for (const [type, label] of TYPE_ORDER) {
+        const typed = entries.filter((e) => (e.type ?? 'reference') === type)
+        if (!typed.length) continue
+        lines.push(`### ${label}`, '')
+        for (const e of typed) {
+          const hook = e.description ? ` — ${e.description}` : ''
+          lines.push(`- [${e.title}](${e.rel})${hook}`)
         }
-        lines.push(...addition)
-        sectionAdded = true
-        indexed += 1
+        lines.push('')
       }
-      if (sectionAdded) lines.push('')
     }
-    if (truncated) lines.push(`> WARNING：索引已截断，仅展示前 ${indexed} 条；记忆源文件仍完整保留。`)
+    await this.backupIndexUnlocked()
     await atomicWrite(join(this.root, INDEX_FILE), lines.join('\n'))
+  }
+
+  /**
+   * 索引写入前的 best-effort 快照：把"将被覆盖的当前 MEMORY.md"存到
+   * .history/_index/MEMORY.md.<ISO>.md。
+   *
+   * 为什么: 索引一直是原子覆盖，而 dsh-dream 与 dsh-memory 都会重写它 —— 写坏
+   * (截断/格式漂移/半截内容)时没有任何回退点。与 saveHistory 同构：快照的是
+   * 被改写前的版本，所以第一次备份就能留下"另一个插件写的那份好索引"。
+   * 与最近一份快照内容相同则跳过(重复刷新不产生新文件)，只保留最近 20 份。
+   * 全流程 try/catch：备份失败绝不阻断索引主流程，只通过 onWarn 告警。
+   */
+  async backupIndexUnlocked() {
+    try {
+      // 索引尚不存在(首次生成)时无可备份内容，属正常情况而非失败 → 不告警。
+      const current = await readFile(join(this.root, INDEX_FILE), 'utf8').catch(() => '')
+      if (!current) return
+      const dir = join(this.root, '.history', INDEX_BACKUP_DIR)
+      await mkdir(dir, { recursive: true })
+      const previous = (await readdir(dir))
+        .filter((name) => name.startsWith(`${INDEX_FILE}.`) && name.endsWith('.md'))
+        .sort()
+      const newest = previous.at(-1)
+      if (newest) {
+        const lastSnapshot = await readFile(join(dir, newest), 'utf8').catch(() => null)
+        if (lastSnapshot === current) return
+      }
+      // ISO 时间戳:Windows 文件名不允许 ':'，与 saveHistory 同款替换。
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      await writeFile(join(dir, `${INDEX_FILE}.${stamp}.md`), current, 'utf8')
+      const snapshots = (await readdir(dir))
+        .filter((name) => name.startsWith(`${INDEX_FILE}.`) && name.endsWith('.md'))
+        .sort()
+      for (const stale of snapshots.slice(0, Math.max(0, snapshots.length - INDEX_BACKUP_KEEP))) {
+        await unlink(join(dir, stale)).catch(() => {})
+      }
+    } catch (error) {
+      this.onWarn?.(`[dsh-dream] 索引备份失败(已忽略): ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** 当前所有索引条目(结构化视图)。 */

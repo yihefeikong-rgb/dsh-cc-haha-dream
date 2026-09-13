@@ -14,7 +14,7 @@
  */
 import z from '@deepseek-ai/schemastery'
 import { MemoryStore, defaultStorageDir } from './store.ts'
-import { readLastDreamAt, SCAN_THROTTLE_MS } from './gates.ts'
+import { readLastDreamAt, stampDream, SCAN_THROTTLE_MS } from './gates.ts'
 import { executeDream } from './dream.ts'
 import { collectRecentSessions, sessionQuery } from './sessions.ts'
 import { registerDreamTool } from './tools.ts'
@@ -74,7 +74,9 @@ export function apply(ctx, config = {}) {
     try { settingsCfg = ctx.settings.get('dsh-dream') ?? {} } catch { /* 保持 patch 配置 */ }
   }
   const cfg = { ...patchCfg, ...settingsCfg }
-  const store = new MemoryStore(cfg.storageDir ?? defaultStorageDir())
+  const store = new MemoryStore(cfg.storageDir ?? defaultStorageDir(), {
+    onWarn: (message) => ctx.logger?.warn?.(message),
+  })
 
   // 初始化存储
   void (async () => {
@@ -103,15 +105,29 @@ export function apply(ctx, config = {}) {
 }
 
 /**
- * 自动门控：开关→时间/内容量→节流→会话数；锁在 executeDream 内。
+ * 自动门控：冷启动守卫 → 开关→时间/内容量→节流→会话数；锁在 executeDream 内。
  * 触发模式(triggerMode):
  *   gates  : 仅 minHours + minSessions（原行为）
  *   volume : 仅按"近期待整合会话的内容量"估算触发（忽略 minHours，仍需 minSessions）
  *   hybrid : 时间或内容量先到先触发（默认）
+ * 导出仅供回归测试直接驱动(applies 里经 ctx.setTimeout/setInterval 调用)。
  */
-async function autoCheck(ctx, store, cfg, state) {
+export async function autoCheck(ctx, store, cfg, state) {
   try {
     const lastAt = await readLastDreamAt(store.root)
+
+    // 冷启动守卫(2026-09-14 修复)：没有 .dream-lock = 从未做过梦(或状态被清空)，
+    // 此时 readLastDreamAt 返回 0，sinceMs 变成 0 → "距上次整合后的新会话"过滤
+    // 整个失效：只要本机存在 ≥minSessions 个顶层会话，插件启动 30s 后就会自动跑
+    // 一次大 prompt 的做梦。这里改为把 lock 盖成"现在"，从此刻起重新计 24h 后返回。
+    // 只作用于自动门控：/dream 命令与 memory_dream 工具(force) 直接走 executeDream，
+    // 任何时候都能手动触发，不受此守卫影响。
+    if (lastAt === 0) {
+      await stampDream(store.root)
+      ctx.logger?.info?.('[dsh-dream] 无做梦记录，已从当前时刻开始计间隔（首次自动做梦需等 minHours）')
+      return
+    }
+
     const hoursSince = (Date.now() - lastAt) / 3_600_000
     const mode = cfg.triggerMode ?? 'hybrid'
     const timeGatePassed = hoursSince >= (cfg.minHours ?? 24)
