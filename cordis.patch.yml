@@ -1,6 +1,9 @@
 # dsh-dream bundle patch:自动做梦(记忆整合)
 # 后台定时 + /dream 命令 + memory_dream 工具;与 dsh-memory 共享 ~/.dsh/memory 目录。
-# 模型路由(2026-09-12): 显式固定走火山 huoshang,不继承官方 deepseek-official(用户偏好)。
+# 模型路由(2026-09-14): 不固定 provider/model,留空即"继承会话模型"——
+# resolveModelRoute 优先取父会话的 model/selection 事件,其次父 agent options,
+# 最后回退到任一已注册 provider。要临时钉死某路由,在 settings.yaml 的
+# dsh-dream 段显式写 provider/model 即可(用户层优先)。
 - insert:
     - id: dsh-dream
       name: dsh-dream
@@ -16,5 +19,3 @@
         maxMemoryChars: 80000
         maxTokens: 8192
         manualOnly: false
-        provider: huoshang
-        model: deepseek-v4-flash-ga-260731
